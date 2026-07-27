@@ -27,15 +27,11 @@ def masked_meter(entry: ChangshaWaterConfigEntry) -> str:
 
 def device_info(entry: ChangshaWaterConfigEntry) -> DeviceInfo:
     """Return privacy-preserving device metadata."""
-    details = entry.runtime_data.details_coordinator.data
-    model = "水费账户"
-    if details is not None and details.device_type:
-        model = details.device_type
     return DeviceInfo(
         identifiers={(DOMAIN, meter_fingerprint(entry))},
         name=f"长沙水费 {masked_meter(entry)}",
         manufacturer="长沙供水",
-        model=model,
+        model="水费账户",
         serial_number=masked_meter(entry),
         configuration_url="https://mobile.supplywater.com/",
     )

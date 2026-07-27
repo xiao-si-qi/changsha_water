@@ -52,7 +52,7 @@ def test_authenticated_error_code_is_token_problem() -> None:
         api.ChangshaWaterApi._data_or_raise(payload, authenticated=True)
 
 
-def test_stale_details_keep_only_sanitized_fields() -> None:
+def test_sync_snapshot_contains_no_credentials_or_account_metadata() -> None:
     details = api.WaterDetails(
         previous_water_quantity=Decimal("10"),
         last_bill_water=Decimal("2"),
@@ -64,10 +64,18 @@ def test_stale_details_keep_only_sanitized_fields() -> None:
         device_size="20",
     )
 
-    stale = api.WaterDetails.unavailable(details)
-    assert stale.total_water == Decimal("12")
-    assert stale.auth_valid is False
-    assert stale.stale is True
+    snapshot = details.as_sync_snapshot()
+    assert snapshot == {
+        "last_bill_water": "2",
+        "last_bill_amount": "6.54",
+        "total_water": "12",
+        "total_water_amount": "39.24",
+    }
+
+    restored = api.WaterDetails.from_sync_snapshot(snapshot)
+    assert restored.total_water == Decimal("12")
+    assert restored.total_water_amount == Decimal("39.24")
+    assert restored.device_type is None
 
 
 def test_balance_data_tracks_local_day_for_daily_reset() -> None:

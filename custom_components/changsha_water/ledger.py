@@ -62,8 +62,11 @@ class UsageLedger:
     last_balance: Decimal | None = None
     unit_price: Decimal | None = None
     tracked_total_water: Decimal | None = None
+    tracked_total_cost: Decimal | None = None
     last_authoritative_total: Decimal | None = None
+    last_authoritative_cost: Decimal | None = None
     inferred_since_authoritative: Decimal = ZERO
+    inferred_cost_since_authoritative: Decimal = ZERO
     days: dict[str, DailyRecord] = field(default_factory=dict)
     last_balance_at: str | None = None
     last_details_at: str | None = None
@@ -96,6 +99,7 @@ class UsageLedger:
         delta = self.last_balance - balance
         if delta > MONEY_EPSILON:
             record.cost += delta
+            self._add_tracked_cost(delta)
             if self.unit_price is not None and self.unit_price > ZERO:
                 water = delta / self.unit_price
                 record.water += water
@@ -165,6 +169,35 @@ class UsageLedger:
                 self.last_authoritative_total = total_water
                 self.inferred_since_authoritative = ZERO
 
+        if total_water_amount is not None and total_water_amount >= ZERO:
+            if self.last_authoritative_cost is None:
+                if (
+                    self.tracked_total_cost is None
+                    or self.tracked_total_cost <= total_water_amount
+                ):
+                    self.tracked_total_cost = total_water_amount
+                    self.inferred_cost_since_authoritative = ZERO
+                else:
+                    self.inferred_cost_since_authoritative = (
+                        self.tracked_total_cost - total_water_amount
+                    )
+                self.last_authoritative_cost = total_water_amount
+            elif total_water_amount >= self.last_authoritative_cost:
+                authoritative_delta = total_water_amount - self.last_authoritative_cost
+                missing = authoritative_delta - self.inferred_cost_since_authoritative
+                if missing > MONEY_EPSILON:
+                    self._day(local_day).cost += missing
+                    self._add_tracked_cost(missing, inferred=False)
+                self.inferred_cost_since_authoritative = max(
+                    ZERO,
+                    self.inferred_cost_since_authoritative - authoritative_delta,
+                )
+                self.last_authoritative_cost = total_water_amount
+            else:
+                # Preserve the monotonic estimate across provider corrections.
+                self.last_authoritative_cost = total_water_amount
+                self.inferred_cost_since_authoritative = ZERO
+
         self.last_details_at = observed_at.isoformat()
         self._prune(local_day)
 
@@ -213,6 +246,16 @@ class UsageLedger:
         if inferred:
             self.inferred_since_authoritative += water
 
+    def _add_tracked_cost(self, cost: Decimal, *, inferred: bool = True) -> None:
+        if cost <= ZERO:
+            return
+        if self.tracked_total_cost is None:
+            self.tracked_total_cost = cost
+        else:
+            self.tracked_total_cost += cost
+        if inferred:
+            self.inferred_cost_since_authoritative += cost
+
     def _prune(self, local_day: date) -> None:
         keep_after = local_day.toordinal() - self.retention_days
         self.days = {
@@ -227,8 +270,13 @@ class UsageLedger:
             "last_balance": _string_or_none(self.last_balance),
             "unit_price": _string_or_none(self.unit_price),
             "tracked_total_water": _string_or_none(self.tracked_total_water),
+            "tracked_total_cost": _string_or_none(self.tracked_total_cost),
             "last_authoritative_total": _string_or_none(self.last_authoritative_total),
+            "last_authoritative_cost": _string_or_none(self.last_authoritative_cost),
             "inferred_since_authoritative": str(self.inferred_since_authoritative),
+            "inferred_cost_since_authoritative": str(
+                self.inferred_cost_since_authoritative
+            ),
             "days": {key: value.as_dict() for key, value in self.days.items()},
             "last_balance_at": self.last_balance_at,
             "last_details_at": self.last_details_at,
@@ -247,18 +295,46 @@ class UsageLedger:
             for key, value in raw_days.items():
                 if isinstance(key, str) and isinstance(value, dict):
                     days[key] = DailyRecord.from_dict(value)
+        unit_price = _decimal(data.get("unit_price"), None)
+        tracked_total_water = _decimal(data.get("tracked_total_water"), None)
+        last_authoritative_total = _decimal(data.get("last_authoritative_total"), None)
+        inferred_since_authoritative = (
+            _decimal(data.get("inferred_since_authoritative")) or ZERO
+        )
+        tracked_total_cost = _decimal(data.get("tracked_total_cost"), None)
+        last_authoritative_cost = _decimal(data.get("last_authoritative_cost"), None)
+        inferred_cost_since_authoritative = _decimal(
+            data.get("inferred_cost_since_authoritative"), None
+        )
+
+        # Migrate the 0.1.x ledger, which did not persist cumulative cost.
+        if (
+            tracked_total_cost is None
+            and tracked_total_water is not None
+            and unit_price
+        ):
+            tracked_total_cost = tracked_total_water * unit_price
+        if (
+            last_authoritative_cost is None
+            and last_authoritative_total is not None
+            and unit_price
+        ):
+            last_authoritative_cost = last_authoritative_total * unit_price
+        if inferred_cost_since_authoritative is None:
+            inferred_cost_since_authoritative = (
+                inferred_since_authoritative * unit_price if unit_price else ZERO
+            )
+
         return cls(
             retention_days=retention_days,
             last_balance=_decimal(data.get("last_balance"), None),
-            unit_price=_decimal(data.get("unit_price"), None),
-            tracked_total_water=_decimal(data.get("tracked_total_water"), None),
-            last_authoritative_total=_decimal(
-                data.get("last_authoritative_total"), None
-            ),
-            inferred_since_authoritative=_decimal(
-                data.get("inferred_since_authoritative")
-            )
-            or ZERO,
+            unit_price=unit_price,
+            tracked_total_water=tracked_total_water,
+            tracked_total_cost=tracked_total_cost,
+            last_authoritative_total=last_authoritative_total,
+            last_authoritative_cost=last_authoritative_cost,
+            inferred_since_authoritative=inferred_since_authoritative,
+            inferred_cost_since_authoritative=inferred_cost_since_authoritative,
             days=days,
             last_balance_at=data.get("last_balance_at"),
             last_details_at=data.get("last_details_at"),

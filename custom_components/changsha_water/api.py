@@ -80,7 +80,7 @@ class BalanceData:
 
 @dataclass(frozen=True, slots=True)
 class WaterDetails:
-    """Sanitized detailed meter response."""
+    """Sanitized one-shot synchronization response."""
 
     previous_water_quantity: Decimal | None
     last_bill_water: Decimal | None
@@ -90,37 +90,39 @@ class WaterDetails:
     api_balance: Decimal | None
     device_type: str | None
     device_size: str | None
-    auth_valid: bool = True
-    stale: bool = False
+
+    def as_sync_snapshot(self) -> dict[str, str | None]:
+        """Return the minimal non-credential data needed to seed the ledger."""
+        return {
+            "last_bill_water": _decimal_string(self.last_bill_water),
+            "last_bill_amount": _decimal_string(self.last_bill_amount),
+            "total_water": _decimal_string(self.total_water),
+            "total_water_amount": _decimal_string(self.total_water_amount),
+        }
 
     @classmethod
-    def unavailable(cls, previous: WaterDetails | None = None) -> WaterDetails:
-        """Return a stale snapshot without exposing API payload data."""
-        if previous is not None:
-            return cls(
-                previous_water_quantity=previous.previous_water_quantity,
-                last_bill_water=previous.last_bill_water,
-                last_bill_amount=previous.last_bill_amount,
-                total_water=previous.total_water,
-                total_water_amount=previous.total_water_amount,
-                api_balance=previous.api_balance,
-                device_type=previous.device_type,
-                device_size=previous.device_size,
-                auth_valid=False,
-                stale=True,
-            )
+    def from_sync_snapshot(cls, data: dict[str, Any]) -> WaterDetails:
+        """Restore a validated flow snapshot."""
         return cls(
             previous_water_quantity=None,
-            last_bill_water=None,
-            last_bill_amount=None,
-            total_water=None,
-            total_water_amount=None,
+            last_bill_water=_optional_decimal(
+                data.get("last_bill_water"), "last_bill_water"
+            ),
+            last_bill_amount=_optional_decimal(
+                data.get("last_bill_amount"), "last_bill_amount"
+            ),
+            total_water=_optional_decimal(data.get("total_water"), "total_water"),
+            total_water_amount=_optional_decimal(
+                data.get("total_water_amount"), "total_water_amount"
+            ),
             api_balance=None,
             device_type=None,
             device_size=None,
-            auth_valid=False,
-            stale=True,
         )
+
+
+def _decimal_string(value: Decimal | None) -> str | None:
+    return None if value is None else str(value)
 
 
 class ChangshaWaterApi:
@@ -142,11 +144,6 @@ class ChangshaWaterApi:
     def meter_number(self) -> str:
         """Return the configured meter number."""
         return self._meter_number
-
-    def update_credentials(self, user_id: str, token: str) -> None:
-        """Update credentials after reauthentication."""
-        self._user_id = user_id.strip()
-        self._token = token.strip()
 
     def _headers(self, token: str, login_user_id: str) -> dict[str, str]:
         timestamp = str(int(time.time()))

@@ -26,29 +26,27 @@ from .api import (
     ChangshaWaterApiError,
     ChangshaWaterAuthError,
     ChangshaWaterMeterNotFound,
+    WaterDetails,
 )
 from .const import (
     CONF_BALANCE_INTERVAL,
-    CONF_DETAILS_INTERVAL,
     CONF_METER_NUMBER,
     CONF_RETENTION_DAYS,
+    CONF_SYNC_SNAPSHOT,
     CONF_TOKEN,
     CONF_USER_ID,
     DEFAULT_BALANCE_INTERVAL_MINUTES,
-    DEFAULT_DETAILS_INTERVAL_MINUTES,
     DEFAULT_RETENTION_DAYS,
     DOMAIN,
     MAX_BALANCE_INTERVAL_MINUTES,
-    MAX_DETAILS_INTERVAL_MINUTES,
     MAX_RETENTION_DAYS,
     MIN_BALANCE_INTERVAL_MINUTES,
-    MIN_DETAILS_INTERVAL_MINUTES,
     MIN_RETENTION_DAYS,
 )
 
 
 def _credentials_schema() -> vol.Schema:
-    """Return a schema with no private suggested/default values."""
+    """Return the initial schema without private defaults."""
     return vol.Schema(
         {
             vol.Required(CONF_METER_NUMBER): TextSelector(
@@ -64,11 +62,11 @@ def _credentials_schema() -> vol.Schema:
     )
 
 
-def _reauth_schema() -> vol.Schema:
-    """Return a token refresh schema with no secret defaults."""
+def _sync_schema(saved_user_id: str) -> vol.Schema:
+    """Return a manual synchronization schema with the saved user ID."""
     return vol.Schema(
         {
-            vol.Required(CONF_USER_ID): TextSelector(
+            vol.Required(CONF_USER_ID, default=saved_user_id): TextSelector(
                 TextSelectorConfig(type=TextSelectorType.TEXT)
             ),
             vol.Required(CONF_TOKEN): TextSelector(
@@ -78,10 +76,18 @@ def _reauth_schema() -> vol.Schema:
     )
 
 
-def _normalize(data: Mapping[str, Any]) -> dict[str, str]:
+def _normalize(
+    data: Mapping[str, Any],
+    *,
+    meter_number: str | None = None,
+) -> dict[str, str]:
     """Strip fields and enforce basic privacy-safe validation."""
     normalized = {
-        CONF_METER_NUMBER: str(data.get(CONF_METER_NUMBER, "")).strip(),
+        CONF_METER_NUMBER: str(
+            meter_number
+            if meter_number is not None
+            else data.get(CONF_METER_NUMBER, "")
+        ).strip(),
         CONF_USER_ID: str(data.get(CONF_USER_ID, "")).strip(),
         CONF_TOKEN: str(data.get(CONF_TOKEN, "")).strip(),
     }
@@ -101,12 +107,12 @@ def _private_unique_id(meter_number: str) -> str:
 
 def _masked_title(meter_number: str) -> str:
     """Return a useful title without exposing the full meter number."""
-    suffix = "****" if len(meter_number) <= 4 else f"••••{meter_number[-4:]}"
+    suffix = "****" if len(meter_number) <= 4 else f"****{meter_number[-4:]}"
     return f"长沙水费 {suffix}"
 
 
-async def _async_validate(hass: Any, data: dict[str, str]) -> None:
-    """Validate both endpoints and the meter/user relationship."""
+async def _async_validate(hass: Any, data: dict[str, str]) -> WaterDetails:
+    """Validate both endpoints and return the one-shot synchronization data."""
     api = ChangshaWaterApi(
         async_get_clientsession(hass),
         data[CONF_METER_NUMBER],
@@ -114,23 +120,23 @@ async def _async_validate(hass: Any, data: dict[str, str]) -> None:
         data[CONF_TOKEN],
     )
     await api.async_get_balance(dt_util.now().date())
-    await api.async_get_details()
+    return await api.async_get_details()
 
 
 class ChangshaWaterConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Handle initial, reauth and reconfigure flows."""
+    """Handle initial setup and user-initiated synchronization."""
 
-    VERSION = 1
+    VERSION = 2
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Set up a water account."""
+        """Set up a water account and capture its initial detail anchor."""
         errors: dict[str, str] = {}
         if user_input is not None:
             try:
                 data = _normalize(user_input)
-                await _async_validate(self.hass, data)
+                details = await _async_validate(self.hass, data)
             except ValueError:
                 errors["base"] = "invalid_input"
             except ChangshaWaterAuthError:
@@ -146,7 +152,11 @@ class ChangshaWaterConfigFlow(ConfigFlow, domain=DOMAIN):
                 self._abort_if_unique_id_configured()
                 return self.async_create_entry(
                     title=_masked_title(data[CONF_METER_NUMBER]),
-                    data=data,
+                    data={
+                        CONF_METER_NUMBER: data[CONF_METER_NUMBER],
+                        CONF_USER_ID: data[CONF_USER_ID],
+                        CONF_SYNC_SNAPSHOT: details.as_sync_snapshot(),
+                    },
                 )
 
         return self.async_show_form(
@@ -155,27 +165,19 @@ class ChangshaWaterConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
         )
 
-    async def async_step_reauth(
-        self, entry_data: Mapping[str, Any]
-    ) -> ConfigFlowResult:
-        """Start reauthentication after an expired token."""
-        return await self.async_step_reauth_confirm()
-
-    async def async_step_reauth_confirm(
+    async def async_step_reconfigure(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Collect a fresh user ID and token without pre-filling secrets."""
+        """Synchronize the ledger with a freshly captured token."""
         errors: dict[str, str] = {}
-        entry = self._get_reauth_entry()
+        entry = self._get_reconfigure_entry()
         if user_input is not None:
             try:
                 data = _normalize(
-                    {
-                        CONF_METER_NUMBER: entry.data[CONF_METER_NUMBER],
-                        **user_input,
-                    }
+                    user_input,
+                    meter_number=str(entry.data[CONF_METER_NUMBER]),
                 )
-                await _async_validate(self.hass, data)
+                details = await _async_validate(self.hass, data)
             except ValueError:
                 errors["base"] = "invalid_input"
             except ChangshaWaterAuthError:
@@ -193,47 +195,13 @@ class ChangshaWaterConfigFlow(ConfigFlow, domain=DOMAIN):
                     entry,
                     data_updates={
                         CONF_USER_ID: data[CONF_USER_ID],
-                        CONF_TOKEN: data[CONF_TOKEN],
+                        CONF_SYNC_SNAPSHOT: details.as_sync_snapshot(),
                     },
                 )
 
         return self.async_show_form(
-            step_id="reauth_confirm",
-            data_schema=_reauth_schema(),
-            errors=errors,
-        )
-
-    async def async_step_reconfigure(
-        self, user_input: dict[str, Any] | None = None
-    ) -> ConfigFlowResult:
-        """Change all three private inputs without displaying old values."""
-        errors: dict[str, str] = {}
-        entry = self._get_reconfigure_entry()
-        if user_input is not None:
-            try:
-                data = _normalize(user_input)
-                await _async_validate(self.hass, data)
-            except ValueError:
-                errors["base"] = "invalid_input"
-            except ChangshaWaterAuthError:
-                errors["base"] = "invalid_auth"
-            except ChangshaWaterMeterNotFound:
-                errors["base"] = "meter_not_found"
-            except ChangshaWaterApiError:
-                errors["base"] = "cannot_connect"
-            else:
-                await self.async_set_unique_id(
-                    _private_unique_id(data[CONF_METER_NUMBER])
-                )
-                self._abort_if_unique_id_mismatch()
-                return self.async_update_reload_and_abort(
-                    entry,
-                    data_updates=data,
-                )
-
-        return self.async_show_form(
             step_id="reconfigure",
-            data_schema=_credentials_schema(),
+            data_schema=_sync_schema(str(entry.data[CONF_USER_ID])),
             errors=errors,
         )
 
@@ -247,7 +215,7 @@ class ChangshaWaterConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class ChangshaWaterOptionsFlow(OptionsFlowWithReload):
-    """Configure non-sensitive polling behavior."""
+    """Configure balance polling and local history retention."""
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
@@ -260,7 +228,10 @@ class ChangshaWaterOptionsFlow(OptionsFlowWithReload):
             {
                 vol.Required(
                     CONF_BALANCE_INTERVAL,
-                    default=DEFAULT_BALANCE_INTERVAL_MINUTES,
+                    default=self.config_entry.options.get(
+                        CONF_BALANCE_INTERVAL,
+                        DEFAULT_BALANCE_INTERVAL_MINUTES,
+                    ),
                 ): vol.All(
                     vol.Coerce(int),
                     vol.Range(
@@ -269,18 +240,11 @@ class ChangshaWaterOptionsFlow(OptionsFlowWithReload):
                     ),
                 ),
                 vol.Required(
-                    CONF_DETAILS_INTERVAL,
-                    default=DEFAULT_DETAILS_INTERVAL_MINUTES,
-                ): vol.All(
-                    vol.Coerce(int),
-                    vol.Range(
-                        min=MIN_DETAILS_INTERVAL_MINUTES,
-                        max=MAX_DETAILS_INTERVAL_MINUTES,
-                    ),
-                ),
-                vol.Required(
                     CONF_RETENTION_DAYS,
-                    default=DEFAULT_RETENTION_DAYS,
+                    default=self.config_entry.options.get(
+                        CONF_RETENTION_DAYS,
+                        DEFAULT_RETENTION_DAYS,
+                    ),
                 ): vol.All(
                     vol.Coerce(int),
                     vol.Range(
@@ -290,9 +254,4 @@ class ChangshaWaterOptionsFlow(OptionsFlowWithReload):
                 ),
             }
         )
-        return self.async_show_form(
-            step_id="init",
-            data_schema=self.add_suggested_values_to_schema(
-                schema, self.config_entry.options
-            ),
-        )
+        return self.async_show_form(step_id="init", data_schema=schema)
