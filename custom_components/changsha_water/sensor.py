@@ -18,7 +18,6 @@ from homeassistant.const import UnitOfVolume
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.entity_platform import AddEntitiesCallback
 from homeassistant.helpers.update_coordinator import CoordinatorEntity
-from homeassistant.util import dt as dt_util
 
 from . import ChangshaWaterConfigEntry
 from .api import Meter
@@ -120,9 +119,10 @@ SENSORS: tuple[ChangshaWaterSensorDescription, ...] = (
         translation_key="last_update",
         name="数据更新时间",
         icon="mdi:clock-check-outline",
-        # 用本地时间字符串而不是 timestamp：这样设备「活动」里显示的是
-        # 2026-12-01 22:35:08，而不是 ISO 的 UTC 串，与新奥燃气集成保持一致。
-        value_fn=lambda s: dt_util.as_local(s.updated_at).strftime("%Y-%m-%d %H:%M:%S"),
+        # 规范写法：timestamp 设备类 + 带时区的 datetime，
+        # HA 会自动渲染成本地时间，也能在自动化里直接做时间运算。
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda s: s.updated_at,
     ),
     ChangshaWaterSensorDescription(
         key="meter_type",
