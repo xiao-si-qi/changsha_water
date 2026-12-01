@@ -70,6 +70,9 @@
       },
       "last_day_usage": {
         "name": "最近一日用水量"
+      },
+      "last_update": {
+        "name": "数据更新时间"
       }
     }
   }

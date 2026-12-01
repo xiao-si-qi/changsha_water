@@ -4,7 +4,7 @@ from __future__ import annotations
 
 import logging
 from dataclasses import dataclass
-from datetime import date, timedelta
+from datetime import date, datetime, timedelta
 from decimal import Decimal
 from typing import Any
 
@@ -32,6 +32,7 @@ class WaterSnapshot:
     unit_price: Decimal | None
     month_cost: Decimal | None
     record_count: int
+    updated_at: datetime  # 最近一次成功抓取的时间
 
 
 def build_snapshot(
@@ -39,6 +40,7 @@ def build_snapshot(
     month_readings: list[Reading],
     year_readings: list[Reading],
     today: date,
+    updated_at: datetime,
 ) -> WaterSnapshot:
     """把三个时间窗的抄表记录汇成一个快照。"""
     unit_price: Decimal | None = None
@@ -65,6 +67,7 @@ def build_snapshot(
         unit_price=unit_price,
         month_cost=month_cost,
         record_count=len(year_readings),
+        updated_at=updated_at,
     )
 
 
@@ -105,7 +108,9 @@ class ChangshaWaterCoordinator(DataUpdateCoordinator[WaterSnapshot]):
         except ChangshaWaterApiError as err:
             raise UpdateFailed(str(err)) from err
 
-        return build_snapshot(meter, month_readings, year_readings, today)
+        return build_snapshot(
+            meter, month_readings, year_readings, today, dt_util.utcnow()
+        )
 
     def _pick_meter(self, meters: list[Meter]) -> Meter:
         if self._configured_meter:

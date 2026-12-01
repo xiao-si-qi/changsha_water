@@ -115,6 +115,14 @@ SENSORS: tuple[ChangshaWaterSensorDescription, ...] = (
         value_fn=_price,
     ),
     ChangshaWaterSensorDescription(
+        key="last_update",
+        translation_key="last_update",
+        name="数据更新时间",
+        icon="mdi:clock-check-outline",
+        device_class=SensorDeviceClass.TIMESTAMP,
+        value_fn=lambda s: s.updated_at,
+    ),
+    ChangshaWaterSensorDescription(
         key="meter_type",
         translation_key="meter_type",
         name="水表类型",
