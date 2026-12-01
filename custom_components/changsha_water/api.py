@@ -240,10 +240,13 @@ class ChangshaWaterApi:
 
     async def async_get_meters(self) -> list[Meter]:
         """拉取账号下的水表列表。"""
+        # loginId 取自登录结果，必须先完成登录才能组包，
+        # 否则会带着 loginId=0 请求，服务端回「您的用户不存在」。
+        await self._async_ensure_token()
         payload = await self._async_post_authed(
             METERS_URL,
             {
-                "loginId": int(self._login_user_id or 0),
+                "loginId": int(self._login_user_id),
                 "pageIndex": 1,
                 "pageSize": 20,
             },

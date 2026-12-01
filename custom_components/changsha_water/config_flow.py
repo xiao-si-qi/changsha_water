@@ -180,14 +180,12 @@ class ChangshaWaterConfigFlow(ConfigFlow, domain=DOMAIN):
     @staticmethod
     @callback
     def async_get_options_flow(config_entry) -> OptionsFlow:
-        return ChangshaWaterOptionsFlow(config_entry)
+        # config_entry 由框架注入且为只读属性，不能再自己赋值
+        return ChangshaWaterOptionsFlow()
 
 
 class ChangshaWaterOptionsFlow(OptionsFlow):
     """只暴露刷新间隔。"""
-
-    def __init__(self, config_entry) -> None:
-        self.config_entry = config_entry
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
