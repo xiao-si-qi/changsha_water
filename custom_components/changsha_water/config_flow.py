@@ -1,257 +1,218 @@
-"""Config flow for Changsha Water."""
+"""长沙水费配置流程：账号密码登录后选择水表。"""
 
 from __future__ import annotations
 
-import hashlib
-from collections.abc import Mapping
+import logging
 from typing import Any
 
 import voluptuous as vol
-from homeassistant.config_entries import (
-    ConfigFlow,
-    ConfigFlowResult,
-    OptionsFlowWithReload,
-)
+
+from homeassistant.config_entries import ConfigFlow, ConfigFlowResult, OptionsFlow
 from homeassistant.core import callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.selector import (
-    TextSelector,
-    TextSelectorConfig,
-    TextSelectorType,
+    NumberSelector,
+    NumberSelectorConfig,
+    NumberSelectorMode,
+    SelectSelector,
+    SelectSelectorConfig,
+    SelectSelectorMode,
 )
-from homeassistant.util import dt as dt_util
 
-from .api import (
-    ChangshaWaterApi,
-    ChangshaWaterApiError,
-    ChangshaWaterAuthError,
-    ChangshaWaterMeterNotFound,
-    WaterDetails,
-)
+from .api import ChangshaWaterApi, ChangshaWaterApiError, ChangshaWaterAuthError
 from .const import (
-    CONF_BALANCE_INTERVAL,
     CONF_METER_NUMBER,
-    CONF_RETENTION_DAYS,
-    CONF_SYNC_SNAPSHOT,
-    CONF_TOKEN,
-    CONF_USER_ID,
-    DEFAULT_BALANCE_INTERVAL_MINUTES,
-    DEFAULT_RETENTION_DAYS,
+    CONF_PASSWORD,
+    CONF_UPDATE_INTERVAL,
+    CONF_USERNAME,
+    DEFAULT_UPDATE_INTERVAL_MINUTES,
     DOMAIN,
-    MAX_BALANCE_INTERVAL_MINUTES,
-    MAX_RETENTION_DAYS,
-    MIN_BALANCE_INTERVAL_MINUTES,
-    MIN_RETENTION_DAYS,
+    MAX_UPDATE_INTERVAL_MINUTES,
+    MIN_UPDATE_INTERVAL_MINUTES,
+    NAME,
 )
 
+_LOGGER = logging.getLogger(__name__)
 
-def _credentials_schema() -> vol.Schema:
-    """Return the initial schema without private defaults."""
-    return vol.Schema(
-        {
-            vol.Required(CONF_METER_NUMBER): TextSelector(
-                TextSelectorConfig(type=TextSelectorType.TEXT)
-            ),
-            vol.Required(CONF_USER_ID): TextSelector(
-                TextSelectorConfig(type=TextSelectorType.TEXT)
-            ),
-            vol.Required(CONF_TOKEN): TextSelector(
-                TextSelectorConfig(type=TextSelectorType.PASSWORD)
-            ),
-        }
-    )
-
-
-def _sync_schema(saved_user_id: str) -> vol.Schema:
-    """Return a manual synchronization schema with the saved user ID."""
-    return vol.Schema(
-        {
-            vol.Required(CONF_USER_ID, default=saved_user_id): TextSelector(
-                TextSelectorConfig(type=TextSelectorType.TEXT)
-            ),
-            vol.Required(CONF_TOKEN): TextSelector(
-                TextSelectorConfig(type=TextSelectorType.PASSWORD)
-            ),
-        }
-    )
-
-
-def _normalize(
-    data: Mapping[str, Any],
-    *,
-    meter_number: str | None = None,
-) -> dict[str, str]:
-    """Strip fields and enforce basic privacy-safe validation."""
-    normalized = {
-        CONF_METER_NUMBER: str(
-            meter_number
-            if meter_number is not None
-            else data.get(CONF_METER_NUMBER, "")
-        ).strip(),
-        CONF_USER_ID: str(data.get(CONF_USER_ID, "")).strip(),
-        CONF_TOKEN: str(data.get(CONF_TOKEN, "")).strip(),
+CREDENTIALS_SCHEMA = vol.Schema(
+    {
+        vol.Required(CONF_USERNAME): str,
+        vol.Required(CONF_PASSWORD): str,
     }
-    if (
-        not normalized[CONF_METER_NUMBER]
-        or not normalized[CONF_USER_ID].isdigit()
-        or not normalized[CONF_TOKEN]
-    ):
-        raise ValueError
-    return normalized
-
-
-def _private_unique_id(meter_number: str) -> str:
-    """Hash the meter number so registry metadata does not expose it."""
-    return hashlib.sha256(meter_number.encode()).hexdigest()
-
-
-def _masked_title(meter_number: str) -> str:
-    """Return a useful title without exposing the full meter number."""
-    suffix = "****" if len(meter_number) <= 4 else f"****{meter_number[-4:]}"
-    return f"长沙水费 {suffix}"
-
-
-async def _async_validate(hass: Any, data: dict[str, str]) -> WaterDetails:
-    """Validate both endpoints and return the one-shot synchronization data."""
-    api = ChangshaWaterApi(
-        async_get_clientsession(hass),
-        data[CONF_METER_NUMBER],
-        data[CONF_USER_ID],
-        data[CONF_TOKEN],
-    )
-    await api.async_get_balance(dt_util.now().date())
-    return await api.async_get_details()
+)
 
 
 class ChangshaWaterConfigFlow(ConfigFlow, domain=DOMAIN):
-    """Handle initial setup and user-initiated synchronization."""
+    """处理首次添加与重新认证。"""
 
-    VERSION = 2
+    VERSION = 1
+
+    def __init__(self) -> None:
+        self._username = ""
+        self._password = ""
+        self._meters: dict[str, str] = {}
 
     async def async_step_user(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Set up a water account and capture its initial detail anchor."""
+        """收集账号密码并验证。"""
         errors: dict[str, str] = {}
         if user_input is not None:
+            api = ChangshaWaterApi(
+                async_get_clientsession(self.hass),
+                user_input[CONF_USERNAME],
+                user_input[CONF_PASSWORD],
+            )
             try:
-                data = _normalize(user_input)
-                details = await _async_validate(self.hass, data)
-            except ValueError:
-                errors["base"] = "invalid_input"
+                await api.async_login()
+                meters = await api.async_get_meters()
             except ChangshaWaterAuthError:
                 errors["base"] = "invalid_auth"
-            except ChangshaWaterMeterNotFound:
-                errors["base"] = "meter_not_found"
             except ChangshaWaterApiError:
                 errors["base"] = "cannot_connect"
+            except Exception:  # noqa: BLE001 - 兜底避免流程崩掉
+                _LOGGER.exception("长沙水费登录时出现未预期错误")
+                errors["base"] = "unknown"
             else:
-                await self.async_set_unique_id(
-                    _private_unique_id(data[CONF_METER_NUMBER])
-                )
-                self._abort_if_unique_id_configured()
-                return self.async_create_entry(
-                    title=_masked_title(data[CONF_METER_NUMBER]),
-                    data={
-                        CONF_METER_NUMBER: data[CONF_METER_NUMBER],
-                        CONF_USER_ID: data[CONF_USER_ID],
-                        CONF_SYNC_SNAPSHOT: details.as_sync_snapshot(),
-                    },
-                )
+                self._username = user_input[CONF_USERNAME]
+                self._password = user_input[CONF_PASSWORD]
+                self._meters = {
+                    meter.number: (
+                        f"{meter.number}"
+                        + (f"（{meter.location}）" if meter.location else "")
+                        + (f" 余额 {meter.balance} 元" if meter.balance is not None else "")
+                    )
+                    for meter in meters
+                }
+                if len(self._meters) == 1:
+                    return await self.async_step_meter(
+                        {CONF_METER_NUMBER: next(iter(self._meters))}
+                    )
+                return await self.async_step_meter()
 
         return self.async_show_form(
-            step_id="user",
-            data_schema=_credentials_schema(),
-            errors=errors,
+            step_id="user", data_schema=CREDENTIALS_SCHEMA, errors=errors
         )
 
-    async def async_step_reconfigure(
+    async def async_step_meter(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Synchronize the ledger with a freshly captured token."""
-        errors: dict[str, str] = {}
-        entry = self._get_reconfigure_entry()
+        """选择要接入的水表。"""
         if user_input is not None:
+            meter_number = user_input[CONF_METER_NUMBER]
+            await self.async_set_unique_id(f"{self._username}_{meter_number}")
+            self._abort_if_unique_id_configured()
+            return self.async_create_entry(
+                title=f"{NAME} {meter_number}",
+                data={
+                    CONF_USERNAME: self._username,
+                    CONF_PASSWORD: self._password,
+                    CONF_METER_NUMBER: meter_number,
+                },
+            )
+
+        return self.async_show_form(
+            step_id="meter",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_METER_NUMBER): SelectSelector(
+                        SelectSelectorConfig(
+                            options=[{"value": k, "label": v} for k, v in self._meters.items()],
+                            mode=SelectSelectorMode.LIST,
+                        )
+                    )
+                }
+            ),
+        )
+
+    async def async_step_reauth(
+        self, entry_data: dict[str, Any]
+    ) -> ConfigFlowResult:
+        """登录态失效时重新输入密码。"""
+        return await self.async_step_reauth_confirm()
+
+    async def async_step_reauth_confirm(
+        self, user_input: dict[str, Any] | None = None
+    ) -> ConfigFlowResult:
+        """重新认证表单。"""
+        errors: dict[str, str] = {}
+        entry = self.hass.config_entries.async_get_entry(self.context["entry_id"])
+        if entry is None:
+            return self.async_abort(reason="unknown")
+
+        if user_input is not None:
+            username = user_input[CONF_USERNAME]
+            password = user_input[CONF_PASSWORD]
+            api = ChangshaWaterApi(
+                async_get_clientsession(self.hass), username, password
+            )
             try:
-                data = _normalize(
-                    user_input,
-                    meter_number=str(entry.data[CONF_METER_NUMBER]),
-                )
-                details = await _async_validate(self.hass, data)
-            except ValueError:
-                errors["base"] = "invalid_input"
+                await api.async_login()
             except ChangshaWaterAuthError:
                 errors["base"] = "invalid_auth"
-            except ChangshaWaterMeterNotFound:
-                errors["base"] = "meter_not_found"
             except ChangshaWaterApiError:
                 errors["base"] = "cannot_connect"
             else:
-                await self.async_set_unique_id(
-                    _private_unique_id(data[CONF_METER_NUMBER])
-                )
-                self._abort_if_unique_id_mismatch()
-                return self.async_update_reload_and_abort(
+                self.hass.config_entries.async_update_entry(
                     entry,
-                    data_updates={
-                        CONF_USER_ID: data[CONF_USER_ID],
-                        CONF_SYNC_SNAPSHOT: details.as_sync_snapshot(),
+                    data={
+                        **entry.data,
+                        CONF_USERNAME: username,
+                        CONF_PASSWORD: password,
                     },
                 )
+                await self.hass.config_entries.async_reload(entry.entry_id)
+                return self.async_abort(reason="reauth_successful")
 
         return self.async_show_form(
-            step_id="reconfigure",
-            data_schema=_sync_schema(str(entry.data[CONF_USER_ID])),
+            step_id="reauth_confirm",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(
+                        CONF_USERNAME, default=entry.data.get(CONF_USERNAME, "")
+                    ): str,
+                    vol.Required(CONF_PASSWORD): str,
+                }
+            ),
             errors=errors,
         )
 
     @staticmethod
     @callback
-    def async_get_options_flow(
-        config_entry: Any,
-    ) -> ChangshaWaterOptionsFlow:
-        """Return polling/retention options."""
-        return ChangshaWaterOptionsFlow()
+    def async_get_options_flow(config_entry) -> OptionsFlow:
+        return ChangshaWaterOptionsFlow(config_entry)
 
 
-class ChangshaWaterOptionsFlow(OptionsFlowWithReload):
-    """Configure balance polling and local history retention."""
+class ChangshaWaterOptionsFlow(OptionsFlow):
+    """只暴露刷新间隔。"""
+
+    def __init__(self, config_entry) -> None:
+        self.config_entry = config_entry
 
     async def async_step_init(
         self, user_input: dict[str, Any] | None = None
     ) -> ConfigFlowResult:
-        """Manage integration options."""
         if user_input is not None:
             return self.async_create_entry(data=user_input)
 
-        schema = vol.Schema(
-            {
-                vol.Required(
-                    CONF_BALANCE_INTERVAL,
-                    default=self.config_entry.options.get(
-                        CONF_BALANCE_INTERVAL,
-                        DEFAULT_BALANCE_INTERVAL_MINUTES,
-                    ),
-                ): vol.All(
-                    vol.Coerce(int),
-                    vol.Range(
-                        min=MIN_BALANCE_INTERVAL_MINUTES,
-                        max=MAX_BALANCE_INTERVAL_MINUTES,
-                    ),
-                ),
-                vol.Required(
-                    CONF_RETENTION_DAYS,
-                    default=self.config_entry.options.get(
-                        CONF_RETENTION_DAYS,
-                        DEFAULT_RETENTION_DAYS,
-                    ),
-                ): vol.All(
-                    vol.Coerce(int),
-                    vol.Range(
-                        min=MIN_RETENTION_DAYS,
-                        max=MAX_RETENTION_DAYS,
-                    ),
-                ),
-            }
+        current = int(
+            self.config_entry.options.get(
+                CONF_UPDATE_INTERVAL, DEFAULT_UPDATE_INTERVAL_MINUTES
+            )
         )
-        return self.async_show_form(step_id="init", data_schema=schema)
+        return self.async_show_form(
+            step_id="init",
+            data_schema=vol.Schema(
+                {
+                    vol.Required(CONF_UPDATE_INTERVAL, default=current): NumberSelector(
+                        NumberSelectorConfig(
+                            min=MIN_UPDATE_INTERVAL_MINUTES,
+                            max=MAX_UPDATE_INTERVAL_MINUTES,
+                            step=5,
+                            mode=NumberSelectorMode.BOX,
+                            unit_of_measurement="分钟",
+                        )
+                    )
+                }
+            ),
+        )

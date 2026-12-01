@@ -2,16 +2,13 @@
   "domain": "changsha_water",
   "name": "长沙水费",
   "codeowners": [
-    "@forrestsocool"
+    "@xiao-si-qi"
   ],
   "config_flow": true,
-  "dependencies": [
-    "persistent_notification"
-  ],
-  "documentation": "https://github.com/forrestsocool/changsha_water",
+  "documentation": "https://github.com/xiao-si-qi/changsha_water",
   "integration_type": "service",
   "iot_class": "cloud_polling",
-  "issue_tracker": "https://github.com/forrestsocool/changsha_water/issues",
+  "issue_tracker": "https://github.com/xiao-si-qi/changsha_water/issues",
   "requirements": [],
-  "version": "0.2.0"
+  "version": "0.3.0"
 }

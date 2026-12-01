@@ -1,70 +1,75 @@
 {
-  "title": "长沙水费",
   "config": {
     "step": {
       "user": {
-        "title": "添加长沙水费",
-        "description": "首次配置需要水表号、用户 ID 和抓包得到的 x-tif-token，用于建立准确的初始数据。Token 仅用于这一次同步，不会保存。",
+        "title": "长沙水费",
+        "description": "填写长沙供水网上营业厅的账号密码。凭据只保存在本地配置中，用于换取 30 分钟有效的接口令牌。",
         "data": {
-          "meter_number": "水表号",
-          "user_id": "用户 ID",
-          "token": "Token"
+          "username": "账号",
+          "password": "密码"
         }
       },
-      "reconfigure": {
-        "title": "同步长沙水费数据",
-        "description": "使用新抓取的 Token 手动校准接口总用水量、累计水费和推算水价。已保存的用户 ID 会自动填充；Token 仅使用一次且不会保存。",
+      "meter": {
+        "title": "选择水表",
+        "description": "该账号下有多个水表，请选择要接入的一个。",
         "data": {
-          "user_id": "用户 ID",
-          "token": "新 Token"
+          "meter_number": "水表号"
+        }
+      },
+      "reauth_confirm": {
+        "title": "重新认证",
+        "description": "登录信息已失效，请重新输入账号密码。",
+        "data": {
+          "username": "账号",
+          "password": "密码"
         }
       }
     },
     "error": {
-      "invalid_input": "请填写纯数字用户 ID 和非空 Token。",
-      "invalid_auth": "Token 已失效或没有明细接口权限，请重新抓包。",
-      "meter_not_found": "该用户 ID 下没有找到已配置的水表。",
-      "cannot_connect": "无法验证水务接口，请稍后重试。"
+      "invalid_auth": "账号或密码不正确",
+      "cannot_connect": "无法连接长沙供水服务",
+      "unknown": "未知错误，请查看日志"
     },
     "abort": {
-      "already_configured": "该水表已配置。",
-      "reconfigure_successful": "数据同步完成。"
+      "already_configured": "该水表已配置",
+      "reauth_successful": "重新认证成功"
     }
   },
   "options": {
     "step": {
       "init": {
-        "title": "长沙水费更新设置",
-        "description": "日常运行只查询不需要 Token 的余额接口。",
+        "title": "刷新间隔",
         "data": {
-          "balance_interval": "余额查询间隔（分钟）",
-          "retention_days": "本地日记录保留天数"
+          "update_interval": "刷新间隔（分钟）"
         }
       }
     }
   },
   "entity": {
     "sensor": {
-      "authoritative_total_water": {
-        "name": "接口总用水量"
+      "meter_reading": {
+        "name": "水表读数"
       },
-      "daily_cost": {
-        "name": "今日水费"
+      "month_usage": {
+        "name": "本月用水量"
       },
-      "daily_water": {
-        "name": "今日用水量"
+      "year_usage": {
+        "name": "本年用水量"
       },
-      "total_water_amount": {
-        "name": "累计水费"
+      "balance": {
+        "name": "水费余额"
+      },
+      "month_cost": {
+        "name": "本月水费"
       },
       "unit_price": {
         "name": "推算水价"
       },
-      "estimated_total_water": {
-        "name": "推算总用水量"
+      "meter_type": {
+        "name": "水表类型"
       },
-      "balance": {
-        "name": "余额"
+      "last_day_usage": {
+        "name": "最近一日用水量"
       }
     }
   }
